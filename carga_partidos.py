@@ -17,15 +17,13 @@ _PREFIJO_WHATSAPP = re.compile(
     r"^\[?\d{1,2}/\d{1,2}/\d{2,4},?\s+\d{1,2}:\d{2}(?::\d{2})?\s*(?:[ap]\.?\s?m\.?)?\]?\s*-?\s*[^:]+:\s*",
     re.IGNORECASE,
 )
-_ENCABEZADO = re.compile(r"^(clar[oa]s?|oscur[oa]s?|equipo\s*([12]))\b")
+_ENCABEZADO = re.compile(r"^(clar[oa]s?|oscur[oa]s?|equipo\s*([12ab]))\b")
 _MARCADOR_LISTA = re.compile(r"^(\d+[.)]|[-•*·])\s*")
 
 
 def texto_whatsapp_equipos(eq1: list[str], eq2: list[str]) -> str:
     """Devuelve equipos en formato fácil de copiar a WhatsApp."""
-    claras = ";".join(eq1)
-    oscuras = ";".join(eq2)
-    return f"Clara:\n{claras}\n\nOscura:\n{oscuras}"
+    return f"Equipo A:\n{';'.join(eq1)}\n\nEquipo B:\n{';'.join(eq2)}"
 
 
 def _normalizar(texto: str) -> str:
@@ -49,7 +47,7 @@ def parsear_mensaje_whatsapp(
     Extrae los equipos del mensaje "Clara: ... / Oscura: ..." pegado desde WhatsApp.
 
     Acepta nombres separados por ";", "," o uno por línea, y encabezados
-    "Clara"/"Oscura" (o "Equipo 1"/"Equipo 2"). Los nombres se mapean a los
+    "Equipo A"/"Equipo B", "Equipo 1"/"Equipo 2" o "Clara"/"Oscura". Los nombres se mapean a los
     jugadores conocidos ignorando mayúsculas y acentos.
 
     Args:
@@ -57,7 +55,7 @@ def parsear_mensaje_whatsapp(
         jugadores_conocidos: Jugadores que ya figuran en el historial
 
     Returns:
-        tuple: (equipo1, equipo2, avisos) donde equipo1 es Clara y equipo2 Oscura
+        tuple: (equipo1, equipo2, avisos) donde equipo1 es el A (Clara) y equipo2 el B (Oscura)
 
     Raises:
         ValueError: Si no se encuentran los dos equipos
@@ -74,7 +72,7 @@ def parsear_mensaje_whatsapp(
 
         encabezado = _ENCABEZADO.match(_normalizar(_limpiar_nombre(linea)))
         if encabezado:
-            es_oscura = encabezado.group(1).startswith("oscur") or encabezado.group(2) == "2"
+            es_oscura = encabezado.group(1).startswith("oscur") or encabezado.group(2) in ("2", "b")
             actual = 2 if es_oscura else 1
             linea = linea.split(":", 1)[1] if ":" in linea else ""
 
@@ -156,6 +154,17 @@ def _escribir_filas(filas: list[dict], terminador: str) -> str:
     return salida.getvalue()
 
 
+def fechas_cargadas(texto_csv: str) -> set[str]:
+    """Fechas (d/m/aaaa, normalizadas) de los partidos que ya están en el CSV."""
+    fechas = set()
+    for fila in _leer_filas(texto_csv)[0]:
+        try:
+            fechas.add(formatear_fecha(datetime.strptime(fila["Fecha"].strip(), "%d/%m/%Y")))
+        except (ValueError, KeyError):
+            continue
+    return fechas
+
+
 def _validar_numero(filas: list[dict], numero: int) -> None:
     if not 1 <= numero <= len(filas):
         raise ValueError(f"No existe el partido #{numero}.")
@@ -169,7 +178,7 @@ def agregar_partido(texto_csv: str, partido: dict) -> str:
         ValueError: Si ya hay un partido cargado con esa fecha (evita cargas dobles)
     """
     filas, terminador = _leer_filas(texto_csv)
-    if any(fila["Fecha"].strip() == partido["Fecha"] for fila in filas):
+    if formatear_fecha(datetime.strptime(partido["Fecha"], "%d/%m/%Y")) in fechas_cargadas(texto_csv):
         raise ValueError(
             f"Ya hay un partido cargado el {partido['Fecha']}. "
             "Si está mal, corregilo en «Editar / borrar»."

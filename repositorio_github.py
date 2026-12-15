@@ -67,15 +67,27 @@ def leer_archivo(token: str, repo: str, ruta: str, rama: str) -> tuple[str, str]
     return base64.b64decode(data["content"]).decode("utf-8"), data["sha"]
 
 
+def leer_archivo_opcional(
+    token: str, repo: str, ruta: str, rama: str
+) -> tuple[str, str | None]:
+    """Como `leer_archivo`, pero si el archivo no existe (404) devuelve ("", None)."""
+    try:
+        return leer_archivo(token, repo, ruta, rama)
+    except requests.HTTPError as exc:
+        if exc.response is not None and exc.response.status_code == 404:
+            return "", None
+        raise
+
+
 def guardar_archivo(
-    token: str, repo: str, ruta: str, rama: str, contenido: str, sha: str, mensaje: str
+    token: str, repo: str, ruta: str, rama: str, contenido: str, sha: str | None, mensaje: str
 ) -> str:
     """
     Commitea el contenido nuevo del archivo.
 
     Args:
         sha: Versión sobre la que se hicieron los cambios; si el archivo cambió
-             desde entonces, GitHub rechaza el commit
+             desde entonces, GitHub rechaza el commit. None crea el archivo nuevo
 
     Returns:
         str: sha de la versión nueva
@@ -83,18 +95,20 @@ def guardar_archivo(
     Raises:
         ConflictoError: Si alguien modificó el archivo en el medio
     """
+    cuerpo = {
+        "message": mensaje,
+        "content": base64.b64encode(contenido.encode("utf-8")).decode("ascii"),
+        "branch": rama,
+    }
+    if sha:
+        cuerpo["sha"] = sha
     resp = requests.put(
         f"{API_URL}/repos/{repo}/contents/{ruta}",
         headers=_headers(token),
-        json={
-            "message": mensaje,
-            "content": base64.b64encode(contenido.encode("utf-8")).decode("ascii"),
-            "sha": sha,
-            "branch": rama,
-        },
+        json=cuerpo,
         timeout=15,
     )
-    if resp.status_code == 409:
-        raise ConflictoError("data.csv cambió mientras editabas. Recargá la página y probá de nuevo.")
+    if resp.status_code in (409, 422):
+        raise ConflictoError(f"{ruta} cambió mientras editabas. Recargá la página y probá de nuevo.")
     resp.raise_for_status()
     return resp.json()["content"]["sha"]

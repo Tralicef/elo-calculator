@@ -37,3 +37,6 @@ wheels/
 Thumbs.db 
 # Secrets de Streamlit
 .streamlit/secrets.toml
+
+# Pendiente local (en producción vive en GitHub)
+pendiente.json

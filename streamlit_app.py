@@ -4,7 +4,7 @@ import hmac
 import io
 import json
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from itertools import combinations
 from pathlib import Path
 from typing import List
@@ -20,6 +20,7 @@ from carga_partidos import (
     COLUMNAS,
     GANADORES,
     agregar_partido,
+    fechas_cargadas,
     armar_partido,
     borrar_partido,
     editar_partido,
@@ -40,11 +41,22 @@ from matriz_jugadores import (
     crear_matriz_ponderada_correcta,
     procesar_datos_partidos,
 )
+from pendiente import (
+    ahora_ar,
+    armar_pendiente,
+    hoy_ar,
+    lunes_para,
+    parsear_pendiente,
+    partido_de_pendiente,
+    pendiente_cerrado,
+    serializar_pendiente,
+)
 from repositorio_github import (
     ConflictoError,
     explicar_error_github,
     guardar_archivo,
     leer_archivo,
+    leer_archivo_opcional,
     modo_de_datos,
 )
 
@@ -65,8 +77,8 @@ IMAGE_FILES = [
 
 
 ETIQUETAS_GANADOR = {
-    "Equipo1": "Clara (Equipo 1)",
-    "Equipo2": "Oscura (Equipo 2)",
+    "Equipo1": "Equipo A",
+    "Equipo2": "Equipo B",
     "Empate": "Empate",
 }
 GANADOR_POR_ETIQUETA = {etiqueta: ganador for ganador, etiqueta in ETIQUETAS_GANADOR.items()}
@@ -92,6 +104,7 @@ def config_github() -> dict | None:
         "repo": cfg["repo"],
         "rama": cfg.get("branch", "main"),
         "ruta": cfg.get("path", "data.csv"),
+        "ruta_pendiente": cfg.get("pending_path", "pendiente.json"),
     }
 
 
@@ -152,6 +165,62 @@ def guardar_historial(data_path: Path, contenido: str, sha: str | None, mensaje:
         _leer_github.clear()
     else:
         data_path.write_bytes(contenido.encode("utf-8"))
+
+
+def leer_historial_fresco(data_path: Path) -> tuple[str, str | None]:
+    """Como `leer_historial` pero sin caché: se usa justo antes de escribir."""
+    cfg = config_github()
+    if cfg:
+        return leer_archivo(cfg["token"], cfg["repo"], cfg["ruta"], cfg["rama"])
+    if data_path.exists():
+        return data_path.read_bytes().decode("utf-8"), None
+    return ",".join(COLUMNAS) + "\n", None
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def _leer_pendiente_github(token: str, repo: str, ruta: str, rama: str) -> tuple[str, str | None]:
+    return leer_archivo_opcional(token, repo, ruta, rama)
+
+
+def _ruta_pendiente_local(data_path: Path) -> Path:
+    return data_path.with_name("pendiente.json")
+
+
+def leer_pendiente(data_path: Path, fresco: bool = False) -> tuple[dict | None, str | None]:
+    """
+    Devuelve (pendiente o None, sha en GitHub o None).
+
+    Con `fresco=True` no usa la caché de 15 s (hacerlo antes de escribir, para tener el sha vigente).
+    """
+    cfg = config_github()
+    try:
+        if cfg:
+            leer = leer_archivo_opcional if fresco else _leer_pendiente_github
+            texto, sha = leer(cfg["token"], cfg["repo"], cfg["ruta_pendiente"], cfg["rama"])
+        else:
+            ruta = _ruta_pendiente_local(data_path)
+            texto, sha = (ruta.read_text(encoding="utf-8") if ruta.exists() else ""), None
+    except requests.RequestException:
+        return None, None
+    return parsear_pendiente(texto), sha
+
+
+def guardar_pendiente(data_path: Path, pendiente: dict | None, sha: str | None, mensaje: str) -> None:
+    """Guarda el pendiente (None lo vacía): commit en GitHub si está configurado, si no en disco."""
+    contenido = serializar_pendiente(pendiente)
+    cfg = config_github()
+    if cfg:
+        guardar_archivo(
+            cfg["token"], cfg["repo"], cfg["ruta_pendiente"], cfg["rama"], contenido, sha, mensaje
+        )
+        _leer_pendiente_github.clear()
+    else:
+        _ruta_pendiente_local(data_path).write_text(contenido, encoding="utf-8")
+
+
+def pide_clave() -> bool:
+    """True si hay `admin_password` en los secrets (si no, los formularios no piden clave)."""
+    return bool(leer_secret("admin_password"))
 
 
 def password_ok(ingresada: str) -> bool:
@@ -727,7 +796,186 @@ def generar_sugerencias_parejas(
     return altos, bajos
 
 
-def render_equipos(df: pd.DataFrame, data_path: Path) -> None:
+def _lista_equipo(nombre: str, jugadores: list[str]) -> None:
+    st.markdown(f"**{nombre}** ({len(jugadores)}): " + ", ".join(jugadores))
+
+
+def _terminar(aviso: str) -> None:
+    """Limpia el estado de la confirmación, deja un aviso y recarga."""
+    for clave in ("ganador_elegido", "pendiente_confirmado"):
+        st.session_state.pop(clave, None)
+    st.session_state["aviso_guardado"] = aviso
+    st.rerun()
+
+
+def cerrar_pendiente(ganador: str, pendiente: dict, data_path: Path) -> None:
+    """Pasa el pendiente a data.csv; si esa fecha ya estaba cargada, solo lo limpia."""
+    try:
+        texto, sha = leer_historial_fresco(data_path)
+        if pendiente_cerrado(pendiente, texto):
+            aviso = f"El partido del {pendiente['fecha']} ya estaba cargado."
+        else:
+            partido = partido_de_pendiente(pendiente, ganador)
+            guardar_historial(
+                data_path,
+                agregar_partido(texto, partido),
+                sha,
+                f"Post partido {partido['Fecha']} (cargado desde la app)",
+            )
+            aviso = f"Partido del {partido['Fecha']} guardado: ganó {ETIQUETAS_GANADOR[ganador]}."
+    except ConflictoError as exc:
+        st.error(str(exc))
+        return
+    except requests.RequestException as exc:
+        st.error(f"No se pudo guardar: {explicar_error_github(exc)}")
+        return
+    except ValueError as exc:
+        st.error(str(exc))
+        return
+
+    try:  # si esto falla no pasa nada: con esa fecha en data.csv el pendiente se ignora solo
+        _, sha_pend = leer_pendiente(data_path, fresco=True)
+        guardar_pendiente(data_path, None, sha_pend, f"Cierra el pendiente del {pendiente['fecha']}")
+    except (ConflictoError, requests.RequestException):
+        pass
+    _terminar(aviso)
+
+
+def descartar_pendiente(pendiente: dict, data_path: Path) -> None:
+    """Borra el pendiente (el partido no se jugó)."""
+    try:
+        _, sha_pend = leer_pendiente(data_path, fresco=True)
+        guardar_pendiente(data_path, None, sha_pend, f"Descarta los equipos del {pendiente['fecha']}")
+    except ConflictoError as exc:
+        st.error(str(exc))
+        return
+    except requests.RequestException as exc:
+        st.error(f"No se pudo descartar: {explicar_error_github(exc)}")
+        return
+    _terminar(f"Se descartaron los equipos del {pendiente['fecha']}.")
+
+
+def _botones_resultado(pendiente: dict, data_path: Path) -> None:
+    """Tres botones (A / B / Empate) y confirmación en un segundo paso."""
+    elegido = st.session_state.get("ganador_elegido")
+    if elegido and elegido["fecha"] != pendiente["fecha"]:
+        elegido = None
+
+    if elegido is None:
+        st.markdown("**¿Quién ganó?**")
+        for col, (clave, etiqueta) in zip(st.columns(3), ETIQUETAS_GANADOR.items()):
+            if col.button(etiqueta, key=f"ganador-{clave}", use_container_width=True):
+                st.session_state["ganador_elegido"] = {"fecha": pendiente["fecha"], "ganador": clave}
+                st.rerun()
+        if st.button("No se jugó, descartar", key="descartar-pendiente"):
+            descartar_pendiente(pendiente, data_path)
+        return
+
+    ganador = elegido["ganador"]
+    if ganador == "Empate":
+        st.warning("¿Seguro? Fue **empate**.")
+    else:
+        st.warning(f"¿Seguro? Ganó el **{ETIQUETAS_GANADOR[ganador]}**.")
+    col1, col2 = st.columns(2)
+    if col1.button("Sí, guardar", type="primary", key="confirmar-ganador", use_container_width=True):
+        cerrar_pendiente(ganador, pendiente, data_path)
+    if col2.button("Volver", key="volver-ganador", use_container_width=True):
+        st.session_state.pop("ganador_elegido", None)
+        st.rerun()
+
+
+def render_pendiente(texto_csv: str, data_path: Path) -> None:
+    """Banner de arriba de todo: equipos confirmados que esperan el resultado."""
+    pendiente, _ = leer_pendiente(data_path)
+    if not pendiente or pendiente_cerrado(pendiente, texto_csv):
+        return
+    if st.session_state.get("pendiente_confirmado") == pendiente:
+        return  # recién lo confirmó esta persona: ve la pantalla de copiar, no el banner
+
+    try:
+        ya_toca = datetime.strptime(pendiente["fecha"], "%d/%m/%Y").date() <= hoy_ar()
+    except ValueError:
+        return
+    with st.container(border=True):
+        if ya_toca:
+            st.markdown(f"### Partido pendiente · {pendiente['fecha']}")
+            st.caption("Equipos confirmados. Falta cargar quién ganó.")
+        else:
+            st.markdown(f"### Próximo partido · {pendiente['fecha']}")
+        _lista_equipo("Equipo A", pendiente["equipo1"])
+        _lista_equipo("Equipo B", pendiente["equipo2"])
+        if not ya_toca:
+            st.code(texto_whatsapp_equipos(pendiente["equipo1"], pendiente["equipo2"]), language="text")
+
+        motivo = motivo_solo_lectura()
+        if motivo:
+            st.warning(motivo)
+        elif ya_toca:
+            _botones_resultado(pendiente, data_path)
+        else:
+            with st.expander("¿Ya se jugó o no se juega?"):
+                _botones_resultado(pendiente, data_path)
+
+
+def _confirmar_equipos(eq1: list[str], eq2: list[str], texto_csv: str, data_path: Path) -> None:
+    """Fecha + 'Confirmar y copiar': guarda el pendiente y muestra el texto para WhatsApp."""
+    confirmado = st.session_state.get("pendiente_confirmado")
+    if confirmado and confirmado["equipo1"] == eq1 and confirmado["equipo2"] == eq2:
+        st.success(f"Equipos guardados para el {confirmado['fecha']}. Copialos y mandalos al grupo.")
+        st.code(texto_whatsapp_equipos(eq1, eq2), language="text")
+        st.caption("Después del partido, la app va a preguntar quién ganó.")
+        if st.button("Ya se jugó: cargar resultado", key="ya-se-jugo"):
+            st.session_state.pop("pendiente_confirmado", None)
+            st.rerun()
+        return
+
+    motivo = motivo_solo_lectura()
+    if motivo:
+        st.warning(f"{motivo} Podés copiar los equipos igual.")
+        st.code(texto_whatsapp_equipos(eq1, eq2), language="text")
+        return
+
+    fecha = st.date_input(
+        "Fecha del partido",
+        value=lunes_para(hoy_ar()),
+        format="DD/MM/YYYY",
+        key="fecha_equipos",
+        help="Por defecto el lunes más cercano. Cambiala si se juega otro día.",
+    )
+    fecha_txt = formatear_fecha(fecha)
+    ya_cargada = fecha_txt in fechas_cargadas(texto_csv)
+    if ya_cargada:
+        st.warning(f"Ya hay un partido cargado el {fecha_txt}. Elegí otra fecha.")
+
+    actual, _ = leer_pendiente(data_path)
+    reemplaza = bool(actual) and not pendiente_cerrado(actual, texto_csv)
+    if reemplaza:
+        st.warning(
+            f"Ya hay equipos confirmados para el {actual['fecha']} "
+            f"(a las {actual.get('creado', '')[11:16]}). Si confirmás, se reemplazan."
+        )
+
+    etiqueta = "Reemplazar y copiar" if reemplaza else "Confirmar y copiar"
+    if not st.button(etiqueta, type="primary", disabled=ya_cargada, key="confirmar-equipos"):
+        return
+    try:
+        pendiente = armar_pendiente(fecha_txt, eq1, eq2, ahora_ar())
+        _, sha_pend = leer_pendiente(data_path, fresco=True)
+        guardar_pendiente(data_path, pendiente, sha_pend, f"Equipos para el {fecha_txt} (desde la app)")
+    except ConflictoError as exc:
+        st.error(str(exc))
+        return
+    except requests.RequestException as exc:
+        st.error(f"No se pudo guardar: {explicar_error_github(exc)}")
+        return
+    except ValueError as exc:
+        st.error(str(exc))
+        return
+    st.session_state["pendiente_confirmado"] = pendiente
+    st.rerun()
+
+
+def render_equipos(df: pd.DataFrame, texto_csv: str, data_path: Path) -> None:
     st.subheader("Armar equipos parejos")
     if df.empty:
         st.info("No hay partidos cargados. Puedes agregar jugadores manualmente y probar igualmente.")
@@ -756,62 +1004,61 @@ def render_equipos(df: pd.DataFrame, data_path: Path) -> None:
         height=100,
     )
 
-    if st.button("Sugerir equipos", type="primary"):
+    if st.button("Generar equipos", type="primary"):
+        st.session_state.pop("pendiente_confirmado", None)
+        st.session_state.pop("equipos_generados", None)
         if len(seleccion) < 4:
             st.error("Necesitas al menos 4 jugadores.")
-            return
-        if len(seleccion) % 2 != 0:
-            st.warning("Cantidad impar de jugadores: un equipo tendrá uno más.")
-        jugadores_por_equipo = len(seleccion) // 2
+        else:
+            try:
+                eq1, eq2, calidad = crear_equipos_balanceados(
+                    seleccion,
+                    actualizar_elo_desde_dataframe(df),
+                    jugadores_por_equipo=len(seleccion) // 2,
+                    restricciones_mismo_equipo=parse_restricciones(mismo_text),
+                    restricciones_distinto_equipo=parse_restricciones(distinto_text),
+                )
+                st.session_state["equipos_generados"] = {"eq1": eq1, "eq2": eq2, "calidad": calidad}
+            except Exception as exc:
+                st.error(f"No se pudo generar equipos: {exc}")
+
+    generados = st.session_state.get("equipos_generados")
+    if not generados:
+        return
+    eq1, eq2 = generados["eq1"], generados["eq2"]
+
+    st.success(f"Calidad del partido: {generados['calidad']:.0%}")
+    _lista_equipo("Equipo A", eq1)
+    _lista_equipo("Equipo B", eq2)
+    if len(eq1) != len(eq2):
+        st.caption("Cantidad impar de jugadores: un equipo juega con uno más.")
+
+    if set(seleccion) != set(eq1 + eq2):
+        st.warning("Cambiaste la selección de jugadores. Generá de nuevo para actualizar los equipos.")
+    else:
+        _confirmar_equipos(eq1, eq2, texto_csv, data_path)
+
+    with st.expander("Ver detalle (Mu/Sigma y afinidad)"):
         ratings = actualizar_elo_desde_dataframe(df)
-        try:
-            eq1, eq2, calidad = crear_equipos_balanceados(
-                seleccion,
-                ratings,
-                jugadores_por_equipo=int(jugadores_por_equipo),
-                restricciones_mismo_equipo=parse_restricciones(mismo_text),
-                restricciones_distinto_equipo=parse_restricciones(distinto_text),
+        col1, col2 = st.columns(2)
+        for col, nombre, equipo in ((col1, "Equipo A", eq1), (col2, "Equipo B", eq2)):
+            with col:
+                st.metric(f"{nombre} - Mu promedio", f"{mu_promedio_equipo(equipo, ratings):.1f}")
+                st.dataframe(
+                    detalle_equipo(equipo, ratings).style.format({"Mu": "{:.1f}", "Sigma": "{:.1f}"}),
+                    use_container_width=True,
+                )
+        altos, bajos = generar_sugerencias_parejas(eq1 + eq2, df)
+        for sug in altos:
+            st.warning(
+                f"{sug['pair'][0]} y {sug['pair'][1]} jugaron juntos el {sug['porcentaje']}% de las veces "
+                f"({sug['frac']}). Probá separarlos."
             )
-            st.success(f"Calidad del partido: {calidad:.2%}")
-            col1, col2 = st.columns(2)
-            with col1:
-                st.metric("Equipo 1 - Mu promedio", f"{mu_promedio_equipo(eq1, ratings):.1f}")
-                st.dataframe(
-                    detalle_equipo(eq1, ratings).style.format(
-                        {"Mu": "{:.1f}", "Sigma": "{:.1f}"}
-                    ),
-                    use_container_width=True,
-                )
-            with col2:
-                st.metric("Equipo 2 - Mu promedio", f"{mu_promedio_equipo(eq2, ratings):.1f}")
-                st.dataframe(
-                    detalle_equipo(eq2, ratings).style.format(
-                        {"Mu": "{:.1f}", "Sigma": "{:.1f}"}
-                    ),
-                    use_container_width=True,
-                )
-
-            st.markdown("#### Copiar para WhatsApp")
-            st.code(texto_whatsapp_equipos(eq1, eq2), language="text")
-
-            # Sugerencias de afinidad
-            altos, bajos = generar_sugerencias_parejas(seleccion, df)
-            if altos or bajos:
-                st.markdown("### Sugerencias según historial (matriz ponderada)")
-            if altos:
-                for sug in altos:
-                    st.warning(
-                        f"{sug['pair'][0]} y {sug['pair'][1]} jugaron juntos el {sug['porcentaje']}% de las veces ({sug['frac']}). "
-                        "Probá separarlos."
-                    )
-            if bajos:
-                for sug in bajos:
-                    st.info(
-                        f"{sug['pair'][0]} y {sug['pair'][1]} casi no jugaron juntos ({sug['porcentaje']}%, {sug['frac']}). "
-                        "Podrías ponerlos en el mismo equipo."
-                    )
-        except Exception as exc:
-            st.error(f"No se pudo generar equipos: {exc}")
+        for sug in bajos:
+            st.info(
+                f"{sug['pair'][0]} y {sug['pair'][1]} casi no jugaron juntos ({sug['porcentaje']}%, "
+                f"{sug['frac']}). Podrías ponerlos en el mismo equipo."
+            )
 
 
 def render_graficos() -> None:
@@ -935,7 +1182,11 @@ def form_resultado(
             horizontal=True,
             key=f"ganador-{clave_form}",
         )
-        clave = st.text_input("Contraseña", type="password", key=f"clave-{clave_form}")
+        clave = (
+            st.text_input("Contraseña", type="password", key=f"clave-{clave_form}")
+            if pide_clave()
+            else ""
+        )
         enviado = st.form_submit_button("Guardar partido", type="primary")
 
     if not enviado:
@@ -962,7 +1213,7 @@ def form_resultado(
 
 def mostrar_equipos_leidos(equipo1: list[str], equipo2: list[str]) -> None:
     col1, col2 = st.columns(2)
-    for col, nombre, equipo in ((col1, "Clara", equipo1), (col2, "Oscura", equipo2)):
+    for col, nombre, equipo in ((col1, "Equipo A", equipo1), (col2, "Equipo B", equipo2)):
         with col:
             st.markdown(f"**{nombre}** ({len(equipo)})")
             st.markdown("\n".join(f"- {j}" for j in equipo))
@@ -990,7 +1241,7 @@ def render_cargar_partido(
         mensaje = st.text_area(
             "Pegá el mensaje con los equipos",
             height=200,
-            placeholder="Clara:\nJugador1;Jugador2;...\n\nOscura:\nJugadorA;JugadorB;...",
+            placeholder="Equipo A:\nJugador1;Jugador2;...\n\nEquipo B:\nJugadorA;JugadorB;...",
         )
         if mensaje.strip():
             try:
@@ -1004,8 +1255,8 @@ def render_cargar_partido(
                 form_resultado("pegar", equipo1, equipo2, texto_csv, sha, data_path)
 
     with tab_elegir:
-        equipo1 = st.multiselect("Clara (Equipo 1)", options=jugadores, key="equipo1_guiado")
-        equipo2 = st.multiselect("Oscura (Equipo 2)", options=jugadores, key="equipo2_guiado")
+        equipo1 = st.multiselect("Equipo A", options=jugadores, key="equipo1_guiado")
+        equipo2 = st.multiselect("Equipo B", options=jugadores, key="equipo2_guiado")
         form_resultado("elegir", equipo1, equipo2, texto_csv, sha, data_path)
 
     with tab_editar:
@@ -1032,10 +1283,10 @@ def render_editar_partido(
     with st.form(f"form-editar-{numero}"):
         fecha = st.text_input("Fecha (d/m/aaaa)", value=str(fila["Fecha"]), key=f"ed-fecha-{numero}")
         equipo1_txt = st.text_area(
-            "Clara (Equipo 1), separados por ;", value=fila["Equipo1"], key=f"ed-eq1-{numero}"
+            "Equipo A, separados por ;", value=fila["Equipo1"], key=f"ed-eq1-{numero}"
         )
         equipo2_txt = st.text_area(
-            "Oscura (Equipo 2), separados por ;", value=fila["Equipo2"], key=f"ed-eq2-{numero}"
+            "Equipo B, separados por ;", value=fila["Equipo2"], key=f"ed-eq2-{numero}"
         )
         ganador = st.radio(
             "¿Quién ganó?",
@@ -1044,7 +1295,11 @@ def render_editar_partido(
             horizontal=True,
             key=f"ed-ganador-{numero}",
         )
-        clave = st.text_input("Contraseña", type="password", key=f"ed-clave-{numero}")
+        clave = (
+            st.text_input("Contraseña", type="password", key=f"ed-clave-{numero}")
+            if pide_clave()
+            else ""
+        )
         confirmar_borrado = st.checkbox(
             "Confirmo que quiero borrar este partido", key=f"ed-confirmar-{numero}"
         )
@@ -1105,6 +1360,7 @@ def main() -> None:
     aviso = st.session_state.pop("aviso_guardado", None)
     if aviso:
         st.success(aviso)
+    render_pendiente(texto_csv, data_path)
     render_resumen_ultimo_partido(df)
 
     tabs = st.tabs(
@@ -1124,7 +1380,7 @@ def main() -> None:
     with tabs[2]:
         render_stats_jugador(df, data_path)
     with tabs[3]:
-        render_equipos(df, data_path)
+        render_equipos(df, texto_csv, data_path)
     with tabs[4]:
         render_cargar_partido(df, texto_csv, sha, data_path)
 

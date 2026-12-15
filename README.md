@@ -73,7 +73,7 @@ uv run streamlit run streamlit_app.py
 
 Flujo de la semana, todo desde el celular y sin commits a mano:
 
-1. **Partido → ¿Quiénes juegan?**: elegís jugadores (`Todos` / `Limpiar`), **Generar equipos**, revisás la
+1. **Partido → ¿Quiénes juegan?**: elegís jugadores (`Seleccionar a todos`; la X del selector limpia), **Generar equipos**, revisás la
    fecha (por defecto el lunes más cercano hacia adelante; editable) y tocás **Confirmar y copiar**.
    Eso guarda los equipos como *partido pendiente* (`pendiente.json`) y muestra el texto para pegar en WhatsApp.
 2. Después del partido, cualquiera abre la app: arriba aparece el banner **Partido pendiente** con

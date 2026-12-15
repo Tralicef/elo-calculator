@@ -46,11 +46,11 @@ def test_partido_muestra_primero_armar_equipos_y_la_linea_del_ultimo(app):
     assert any(s.value == "¿Quiénes juegan?" for s in app.subheader)
 
 
-def test_todos_y_limpiar(app):
+def test_seleccionar_a_todos(app):
     opciones = list(app.multiselect(key="jugadores_sel").options)
-    _boton(app, "Limpiar").click().run()
+    app.multiselect(key="jugadores_sel").set_value([]).run()
     assert app.multiselect(key="jugadores_sel").value == []
-    _boton(app, "Todos").click().run()
+    _boton(app, "Seleccionar a todos").click().run()
     assert app.multiselect(key="jugadores_sel").value == opciones
 
 

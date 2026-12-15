@@ -885,11 +885,11 @@ def _botones_resultado(pendiente: dict, data_path: Path) -> None:
 
     if elegido is None:
         st.markdown("**¿Quién ganó?**")
-        for col, (clave, etiqueta) in zip(st.columns(3), ETIQUETAS_GANADOR.items()):
-            if col.button(etiqueta, key=f"ganador-{clave}", use_container_width=True):
+        for clave, etiqueta in ETIQUETAS_GANADOR.items():
+            if st.button(etiqueta, key=f"ganador-{clave}", use_container_width=True):
                 st.session_state["ganador_elegido"] = {"fecha": pendiente["fecha"], "ganador": clave}
                 st.rerun()
-        if st.button("No se jugó, descartar", key="descartar-pendiente"):
+        if st.button("No se jugó, descartar", key="descartar-pendiente", use_container_width=True):
             descartar_pendiente(pendiente, data_path)
         return
 
@@ -898,10 +898,9 @@ def _botones_resultado(pendiente: dict, data_path: Path) -> None:
         st.info("¿Seguro? Fue **empate**.")
     else:
         st.info(f"¿Seguro? Ganó el **{ETIQUETAS_GANADOR[ganador]}**.")
-    col1, col2 = st.columns(2)
-    if col1.button("Sí, guardar", type="primary", key="confirmar-ganador", use_container_width=True):
+    if st.button("Sí, guardar", type="primary", key="confirmar-ganador", use_container_width=True):
         cerrar_pendiente(ganador, pendiente, data_path)
-    if col2.button("Volver", key="volver-ganador", use_container_width=True):
+    if st.button("Volver", key="volver-ganador", use_container_width=True):
         st.session_state.pop("ganador_elegido", None)
         st.rerun()
 
@@ -1033,11 +1032,8 @@ def render_equipos(df: pd.DataFrame, texto_csv: str, data_path: Path) -> None:
         j for j in st.session_state["jugadores_sel"] if j in opciones
     ]
     with zona_seleccion:
-        col_todos, col_limpiar = st.columns(2)
-        if col_todos.button("Todos", use_container_width=True):
+        if st.button("Seleccionar a todos", use_container_width=True):
             st.session_state["jugadores_sel"] = opciones
-        if col_limpiar.button("Limpiar", use_container_width=True):
-            st.session_state["jugadores_sel"] = []
         seleccion = st.multiselect("Jugadores disponibles", options=opciones, key="jugadores_sel")
         st.caption(f"{len(seleccion)} jugadores seleccionados")
     st.session_state["_sel_guardada"] = list(seleccion)
@@ -1385,28 +1381,8 @@ def render_editar_partido(
         )
 
 
-# En el celular Streamlit apila las columnas; las filas de botones (Todos/Limpiar, A/B/Empate)
-# se quedan una al lado de la otra. Si un navegador no soporta :has() solo se apilan, sin romper nada.
-ESTILO_BOTONES_MOVIL = """
-<style>
-@media (max-width: 640px) {
-  [data-testid="stHorizontalBlock"]:has([data-testid="stButton"]) {
-    flex-wrap: nowrap !important;
-    gap: 0.5rem !important;
-  }
-  [data-testid="stHorizontalBlock"]:has([data-testid="stButton"]) > [data-testid="column"] {
-    min-width: 0 !important;
-    width: auto !important;
-    flex: 1 1 0 !important;
-  }
-}
-</style>
-"""
-
-
 def main() -> None:
     st.set_page_config(page_title="Elo Fútbol", layout="wide")
-    st.markdown(ESTILO_BOTONES_MOVIL, unsafe_allow_html=True)
     st.header("Elo Fútbol")
 
     data_path = Path("data.csv")

@@ -38,12 +38,12 @@ def test_generar_y_confirmar_guarda_el_pendiente_y_muestra_el_texto(carpeta):
     at = _app()
     _boton(at, "Generar equipos").click().run()
     assert not at.exception
-    assert any("Calidad del partido" in s.value for s in at.success)
+    assert any("Equipos parejos al" in s.value for s in at.success)
     assert not any("Equipo A:" in c.value for c in at.code)  # todavía no se guardó
 
     # el resultado sobrevive a otra interacción (antes se borraba)
     at.date_input[0].set_value(at.date_input[0].value).run()
-    assert any("Calidad del partido" in s.value for s in at.success)
+    assert any("Equipos parejos al" in s.value for s in at.success)
 
     _boton(at, "Confirmar y copiar").click().run()
     assert not at.exception
@@ -59,7 +59,7 @@ def test_banner_y_cierre_con_un_toque_mas_confirmacion(carpeta):
     assert any("Partido pendiente" in m.value for m in at.markdown)
 
     next(b for b in at.button if b.key == "ganador-Equipo2").click().run()
-    assert any("¿Seguro?" in w.value for w in at.warning)
+    assert any("¿Seguro?" in i.value for i in at.info)
     assert FECHA_PASADA not in (carpeta / "data.csv").read_text(encoding="utf-8")  # aún no
 
     next(b for b in at.button if b.key == "confirmar-ganador").click().run()

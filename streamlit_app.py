@@ -469,41 +469,44 @@ def detalle_equipo(equipo: list[str], ratings: dict) -> pd.DataFrame:
     )
 
 
+DIAS = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"]
+
+
+def linea_ultimo_partido(df: pd.DataFrame) -> str:
+    """Una línea: 'Último: lun 30/11/2026 · ganó Equipo A · 14 jugadores (#70)'."""
+    if df.empty:
+        return ""
+    ultimo = df.iloc[-1]
+    fecha = str(ultimo["Fecha"])
+    try:
+        fecha = f"{DIAS[datetime.strptime(fecha, '%d/%m/%Y').weekday()]} {fecha}"
+    except ValueError:
+        pass
+    ganador = str(ultimo["Ganador"]).strip()
+    resultado = "empate" if ganador == "Empate" else f"ganó {ETIQUETAS_GANADOR.get(ganador, ganador)}"
+    jugadores = len(set(parse_team(ultimo["Equipo1"]) + parse_team(ultimo["Equipo2"])))
+    return f"Último: {fecha} · {resultado} · {jugadores} jugadores (#{len(df)})"
+
+
 def render_resumen_ultimo_partido(df: pd.DataFrame) -> None:
-    """Muestra un resumen compacto del último partido cargado."""
+    """Detalle plegado del último partido: equipos y rating promedio."""
     if df.empty:
         return
-
     ultimo = df.iloc[-1]
-    numero_partido = len(df)
     equipo1 = parse_team(ultimo["Equipo1"])
     equipo2 = parse_team(ultimo["Equipo2"])
-
-    st.subheader("Último partido")
-    cols = st.columns(4)
-    cols[0].metric("Partido", f"#{numero_partido}")
-    cols[1].metric("Fecha", str(ultimo["Fecha"]))
-    cols[2].metric("Resultado", str(ultimo["Ganador"]))
-    cols[3].metric("Jugadores", len(set(equipo1 + equipo2)))
-
-    ratings_despues = actualizar_elo_desde_dataframe(df)
-    col1, col2 = st.columns(2)
-    with col1:
-        st.metric("Equipo 1 - Mu promedio", f"{mu_promedio_equipo(equipo1, ratings_despues):.1f}")
-        st.dataframe(
-            detalle_equipo(equipo1, ratings_despues).style.format(
-                {"Mu": "{:.1f}", "Sigma": "{:.1f}"}
-            ),
-            use_container_width=True,
-        )
-    with col2:
-        st.metric("Equipo 2 - Mu promedio", f"{mu_promedio_equipo(equipo2, ratings_despues):.1f}")
-        st.dataframe(
-            detalle_equipo(equipo2, ratings_despues).style.format(
-                {"Mu": "{:.1f}", "Sigma": "{:.1f}"}
-            ),
-            use_container_width=True,
-        )
+    with st.expander("Ver equipos del último partido"):
+        ratings_despues = actualizar_elo_desde_dataframe(df)
+        col1, col2 = st.columns(2)
+        for col, nombre, equipo in ((col1, "Equipo A", equipo1), (col2, "Equipo B", equipo2)):
+            with col:
+                st.metric(f"{nombre} - Mu promedio", f"{mu_promedio_equipo(equipo, ratings_despues):.1f}")
+                st.dataframe(
+                    detalle_equipo(equipo, ratings_despues).style.format(
+                        {"Mu": "{:.1f}", "Sigma": "{:.1f}"}
+                    ),
+                    use_container_width=True,
+                )
 
 
 def render_stats_jugador(df: pd.DataFrame, data_path: Path) -> None:
@@ -892,9 +895,9 @@ def _botones_resultado(pendiente: dict, data_path: Path) -> None:
 
     ganador = elegido["ganador"]
     if ganador == "Empate":
-        st.warning("¿Seguro? Fue **empate**.")
+        st.info("¿Seguro? Fue **empate**.")
     else:
-        st.warning(f"¿Seguro? Ganó el **{ETIQUETAS_GANADOR[ganador]}**.")
+        st.info(f"¿Seguro? Ganó el **{ETIQUETAS_GANADOR[ganador]}**.")
     col1, col2 = st.columns(2)
     if col1.button("Sí, guardar", type="primary", key="confirmar-ganador", use_container_width=True):
         cerrar_pendiente(ganador, pendiente, data_path)
@@ -903,22 +906,22 @@ def _botones_resultado(pendiente: dict, data_path: Path) -> None:
         st.rerun()
 
 
-def render_pendiente(texto_csv: str, data_path: Path) -> None:
-    """Banner de arriba de todo: equipos confirmados que esperan el resultado."""
+def render_pendiente(texto_csv: str, data_path: Path) -> bool:
+    """Banner de arriba de todo: equipos confirmados que esperan el resultado. True si lo mostró."""
     st.session_state.pop("pendiente_error", None)
     pendiente, _ = leer_pendiente(data_path)
     if "pendiente_error" in st.session_state:
         st.warning(f"No se pudo leer el partido pendiente. {st.session_state['pendiente_error']}")
-        return
+        return False
     if not pendiente or pendiente_cerrado(pendiente, texto_csv):
-        return
+        return False
     if st.session_state.get("pendiente_confirmado") == pendiente:
-        return  # recién lo confirmó esta persona: ve la pantalla de copiar, no el banner
+        return False  # recién lo confirmó esta persona: ve la pantalla de copiar, no el banner
 
     try:
         ya_toca = datetime.strptime(pendiente["fecha"], "%d/%m/%Y").date() <= hoy_ar()
     except ValueError:
-        return
+        return False
     with st.container(border=True):
         if ya_toca:
             st.markdown(f"### Partido pendiente · {pendiente['fecha']}")
@@ -929,6 +932,7 @@ def render_pendiente(texto_csv: str, data_path: Path) -> None:
         _lista_equipo("Equipo B", pendiente["equipo2"])
         if not ya_toca:
             st.code(texto_whatsapp_equipos(pendiente["equipo1"], pendiente["equipo2"]), language="text")
+            st.caption("Tocá el ícono de copiar, arriba a la derecha del recuadro.")
 
         motivo = motivo_solo_lectura()
         if motivo:
@@ -938,6 +942,7 @@ def render_pendiente(texto_csv: str, data_path: Path) -> None:
         else:
             with st.expander("¿Ya se jugó o no se juega?"):
                 _botones_resultado(pendiente, data_path)
+    return True
 
 
 def _confirmar_equipos(eq1: list[str], eq2: list[str], texto_csv: str, data_path: Path) -> None:
@@ -946,6 +951,7 @@ def _confirmar_equipos(eq1: list[str], eq2: list[str], texto_csv: str, data_path
     if confirmado and confirmado["equipo1"] == eq1 and confirmado["equipo2"] == eq2:
         st.success(f"Equipos guardados para el {confirmado['fecha']}. Copialos y mandalos al grupo.")
         st.code(texto_whatsapp_equipos(eq1, eq2), language="text")
+        st.caption("Tocá el ícono de copiar, arriba a la derecha del recuadro.")
         st.caption("Después del partido, la app va a preguntar quién ganó.")
         if st.button("Ya se jugó: cargar resultado", key="ya-se-jugo"):
             st.session_state.pop("pendiente_confirmado", None)
@@ -956,6 +962,7 @@ def _confirmar_equipos(eq1: list[str], eq2: list[str], texto_csv: str, data_path
     if motivo:
         st.warning(f"{motivo} Podés copiar los equipos igual.")
         st.code(texto_whatsapp_equipos(eq1, eq2), language="text")
+        st.caption("Tocá el ícono de copiar, arriba a la derecha del recuadro.")
         return
 
     fecha = st.date_input(
@@ -999,35 +1006,45 @@ def _confirmar_equipos(eq1: list[str], eq2: list[str], texto_csv: str, data_path
 
 
 def render_equipos(df: pd.DataFrame, texto_csv: str, data_path: Path) -> None:
-    st.subheader("Armar equipos parejos")
+    st.subheader("¿Quiénes juegan?")
     if df.empty:
         st.info("No hay partidos cargados. Puedes agregar jugadores manualmente y probar igualmente.")
 
-    base_jugadores = obtener_jugadores(df)
-    nuevos_text = st.text_input("Agregar jugadores nuevos (separa con coma o punto y coma)")
+    zona_seleccion = st.container()  # se llenan después: dependen de lo que se escriba en las opciones
+    zona_boton = st.container()
+    with st.expander("Opciones: jugador nuevo y restricciones"):
+        nuevos_text = st.text_input("Agregar jugadores nuevos (separa con coma o punto y coma)")
+        st.caption("Restricciones: una línea por grupo, nombres separados por coma o punto y coma.")
+        mismo_text = st.text_area("Mismo equipo", value="", height=100)
+        distinto_text = st.text_area("Distinto equipo", value="", height=100)
     jugadores_nuevos = [j.strip() for j in nuevos_text.replace(";", ",").split(",") if j.strip()]
 
-    opciones = sorted(set(base_jugadores + jugadores_nuevos))
-    default_sel = [j for j in obtener_jugadores_ultimo_partido(df) if j in opciones] or opciones
-    seleccion = st.multiselect(
-        "Jugadores disponibles",
-        options=opciones,
-        default=default_sel,
-    )
+    opciones = sorted(set(obtener_jugadores(df) + jugadores_nuevos))
+    if "jugadores_sel" not in st.session_state:  # Streamlit lo borra si esta sección se oculta
+        st.session_state["jugadores_sel"] = st.session_state.get("_sel_guardada") or [
+            j for j in obtener_jugadores_ultimo_partido(df) if j in opciones
+        ] or opciones
+    vistos = st.session_state.setdefault("jugadores_nuevos_vistos", set())
+    for nuevo in jugadores_nuevos:  # un jugador nuevo queda seleccionado al escribirlo
+        if nuevo not in vistos:
+            vistos.add(nuevo)
+            st.session_state["jugadores_sel"] = [*st.session_state["jugadores_sel"], nuevo]
+    st.session_state["jugadores_sel"] = [
+        j for j in st.session_state["jugadores_sel"] if j in opciones
+    ]
+    with zona_seleccion:
+        col_todos, col_limpiar = st.columns(2)
+        if col_todos.button("Todos", use_container_width=True):
+            st.session_state["jugadores_sel"] = opciones
+        if col_limpiar.button("Limpiar", use_container_width=True):
+            st.session_state["jugadores_sel"] = []
+        seleccion = st.multiselect("Jugadores disponibles", options=opciones, key="jugadores_sel")
+        st.caption(f"{len(seleccion)} jugadores seleccionados")
+    st.session_state["_sel_guardada"] = list(seleccion)
+    with zona_boton:
+        generar = st.button("Generar equipos", type="primary", use_container_width=True)
 
-    st.markdown("Restricciones (una línea por grupo, separa nombres con coma o punto y coma):")
-    mismo_text = st.text_area(
-        "Mismo equipo",
-        value="",
-        height=100,
-    )
-    distinto_text = st.text_area(
-        "Distinto equipo",
-        value="",
-        height=100,
-    )
-
-    if st.button("Generar equipos", type="primary"):
+    if generar:
         st.session_state.pop("pendiente_confirmado", None)
         st.session_state.pop("equipos_generados", None)
         if len(seleccion) < 4:
@@ -1050,7 +1067,7 @@ def render_equipos(df: pd.DataFrame, texto_csv: str, data_path: Path) -> None:
         return
     eq1, eq2 = generados["eq1"], generados["eq2"]
 
-    st.success(f"Calidad del partido: {generados['calidad']:.0%}")
+    st.success(f"Equipos parejos al {generados['calidad']:.0%}")
     _lista_equipo("Equipo A", eq1)
     _lista_equipo("Equipo B", eq2)
     if len(eq1) != len(eq2):
@@ -1245,7 +1262,6 @@ def mostrar_equipos_leidos(equipo1: list[str], equipo2: list[str]) -> None:
 def render_cargar_partido(
     df: pd.DataFrame, texto_csv: str, sha: str | None, data_path: Path
 ) -> None:
-    st.subheader("Cargar partido")
     motivo = motivo_solo_lectura()
     if motivo:
         st.warning(motivo)
@@ -1256,9 +1272,7 @@ def render_cargar_partido(
             "Para que persistan en Streamlit Cloud configurá `[github]` en los secrets."
         )
     jugadores = obtener_jugadores(df)
-    tab_pegar, tab_elegir, tab_editar = st.tabs(
-        ["Pegar mensaje de WhatsApp", "Elegir jugadores", "Editar / borrar"]
-    )
+    tab_pegar, tab_elegir = st.tabs(["Pegar mensaje de WhatsApp", "Elegir jugadores"])
 
     with tab_pegar:
         mensaje = st.text_area(
@@ -1282,8 +1296,16 @@ def render_cargar_partido(
         equipo2 = st.multiselect("Equipo B", options=jugadores, key="equipo2_guiado")
         form_resultado("elegir", equipo1, equipo2, texto_csv, sha, data_path)
 
-    with tab_editar:
-        render_editar_partido(df, texto_csv, sha, data_path)
+
+def render_editar_o_borrar(
+    df: pd.DataFrame, texto_csv: str, sha: str | None, data_path: Path
+) -> None:
+    """Pestaña 'Editar / borrar' de Stats (respeta el modo solo lectura)."""
+    motivo = motivo_solo_lectura()
+    if motivo:
+        st.warning(motivo)
+        return
+    render_editar_partido(df, texto_csv, sha, data_path)
 
 
 def render_editar_partido(
@@ -1363,9 +1385,29 @@ def render_editar_partido(
         )
 
 
+# En el celular Streamlit apila las columnas; las filas de botones (Todos/Limpiar, A/B/Empate)
+# se quedan una al lado de la otra. Si un navegador no soporta :has() solo se apilan, sin romper nada.
+ESTILO_BOTONES_MOVIL = """
+<style>
+@media (max-width: 640px) {
+  [data-testid="stHorizontalBlock"]:has([data-testid="stButton"]) {
+    flex-wrap: nowrap !important;
+    gap: 0.5rem !important;
+  }
+  [data-testid="stHorizontalBlock"]:has([data-testid="stButton"]) > [data-testid="column"] {
+    min-width: 0 !important;
+    width: auto !important;
+    flex: 1 1 0 !important;
+  }
+}
+</style>
+"""
+
+
 def main() -> None:
     st.set_page_config(page_title="Elo Fútbol", layout="wide")
-    st.title("Dashboard Elo Fútbol")
+    st.markdown(ESTILO_BOTONES_MOVIL, unsafe_allow_html=True)
+    st.header("Elo Fútbol")
 
     data_path = Path("data.csv")
     min_partidos = 5
@@ -1383,29 +1425,30 @@ def main() -> None:
     aviso = st.session_state.pop("aviso_guardado", None)
     if aviso:
         st.success(aviso)
-    render_pendiente(texto_csv, data_path)
-    render_resumen_ultimo_partido(df)
+    st.caption(linea_ultimo_partido(df))
 
-    tabs = st.tabs(
-        [
-            "Historial",
-            "Ranking",
-            "Stats jugador",
-            "Armar equipos",
-            "Cargar partido",
-        ]
-    )
+    tab_partido, tab_stats = st.tabs(["Partido", "Stats"])
 
-    with tabs[0]:
-        render_historial(df)
-    with tabs[1]:
-        render_ranking(df, min_partidos, data_path)
-    with tabs[2]:
-        render_stats_jugador(df, data_path)
-    with tabs[3]:
-        render_equipos(df, texto_csv, data_path)
-    with tabs[4]:
-        render_cargar_partido(df, texto_csv, sha, data_path)
+    with tab_partido:
+        hay_pendiente = render_pendiente(texto_csv, data_path)
+        if not hay_pendiente or st.toggle("Armar otros equipos", key="otros_equipos"):
+            render_equipos(df, texto_csv, data_path)
+        with st.expander("Cargar un partido a mano"):
+            render_cargar_partido(df, texto_csv, sha, data_path)
+
+    with tab_stats:
+        render_resumen_ultimo_partido(df)
+        sub_ranking, sub_jugador, sub_historial, sub_editar = st.tabs(
+            ["Ranking", "Jugador", "Historial", "Editar / borrar"]
+        )
+        with sub_ranking:
+            render_ranking(df, min_partidos, data_path)
+        with sub_jugador:
+            render_stats_jugador(df, data_path)
+        with sub_historial:
+            render_historial(df)
+        with sub_editar:
+            render_editar_o_borrar(df, texto_csv, sha, data_path)
 
 
 if __name__ == "__main__":

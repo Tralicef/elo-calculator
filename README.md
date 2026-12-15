@@ -17,7 +17,7 @@ source .venv/bin/activate  # En Linux/Mac
 .venv\Scripts\activate  # En Windows
 ```
 
-3. Instalar dependencias:
+3. Instalar dependencias (`requirements.txt` es el lock completo, generado desde `requirements.in`):
 ```bash
 uv pip install -r requirements.txt
 ```
@@ -95,6 +95,19 @@ Sin secrets (uso local) los cambios se escriben en el `data.csv` local.
 uv pip install pytest
 uv run pytest tests
 ```
+
+## Estabilidad
+
+- Producción (Streamlit Cloud) corre **Python 3.11**; Cloud no permite cambiarlo sin recrear la app. El CI usa la misma versión.
+- Python 3.13 no instala: `pyarrow==15.0.2` no tiene wheel para esa versión.
+- Actualizar dependencias: editar `requirements.in`, regenerar el lock y correr los tests:
+  ```bash
+  uv pip compile requirements.in --python-version 3.11 -o requirements.txt
+  uv pip install -r requirements.txt pytest && uv run pytest tests
+  ```
+- El CI (`.github/workflows/ci.yml`) corre los tests en cada PR y push a `main`; incluye una validación de `data.csv` y un smoke test de la app.
+- El token fine-grained de GitHub vence: **vence: ____**. Al vencer, la app sigue leyendo pero falla al guardar partidos (supuesto, no probado). Renovarlo en GitHub (Settings → Developer settings → Fine-grained tokens) y pegar el nuevo en Streamlit Cloud → Settings → Secrets.
+- La app se duerme tras 12 h sin visitas; la primera visita la despierta (tarda un rato).
 
 ## Características
 

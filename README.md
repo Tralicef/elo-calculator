@@ -69,25 +69,34 @@ El script:
 uv run streamlit run streamlit_app.py
 ```
 
-### Cargar partidos desde la app
+### Equipos y resultados desde la app
 
-En la pestaña **Cargar partido**:
+Flujo de la semana, todo desde el celular y sin commits a mano:
 
-- **Pegar mensaje de WhatsApp**: pegás el mensaje `Clara: ... / Oscura: ...` que genera "Armar equipos"
-  (aunque lo hayan editado: tolera comas, un nombre por línea, emojis, mayúsculas y acentos),
-  elegís quién ganó y guardás. Avisa si hay nombres que nunca jugaron (posible error de tipeo).
-- **Elegir jugadores**: lo mismo pero eligiendo a mano.
-- **Editar / borrar**: corrige fecha, equipos o ganador de cualquier partido, o lo borra (pide confirmación).
+1. **Partido → ¿Quiénes juegan?**: elegís jugadores (`Todos` / `Limpiar`), **Generar equipos**, revisás la
+   fecha (por defecto el lunes más cercano hacia adelante; editable) y tocás **Confirmar y copiar**.
+   Eso guarda los equipos como *partido pendiente* (`pendiente.json`) y muestra el texto para pegar en WhatsApp.
+2. Después del partido, cualquiera abre la app: arriba aparece el banner **Partido pendiente** con
+   **Equipo A / Equipo B / Empate**. Se toca el ganador, se confirma ("¿Seguro?") y el partido pasa a `data.csv`.
+   **No se jugó, descartar** borra el pendiente. No pide contraseña.
+3. **Stats → Editar / borrar** corrige o borra partidos viejos. **Cargar un partido a mano** (pegando el
+   mensaje de WhatsApp o eligiendo jugadores) queda como rescate si no se confirmaron equipos.
+
+Si hay `admin_password` en los secrets, solo los formularios de rescate y de editar/borrar piden clave.
+Los mensajes con `Equipo A/B`, `Equipo 1/2` o `Clara/Oscura` se entienden igual.
 
 En Streamlit Cloud el disco se borra en cada reinicio, así que cada cambio se guarda como un commit
-de `data.csv` en GitHub (queda el historial completo y se puede revertir). Configuración, una sola vez:
+directo a la rama configurada (`data.csv` y `pendiente.json`; queda el historial y se puede revertir).
+Configuración, una sola vez:
 
-1. En GitHub → Settings → Developer settings → Fine-grained tokens, crear un token con acceso
-   solo a este repo y permiso **Contents: Read and write**.
+1. En GitHub, con la cuenta dueña del repo → Settings → Developer settings → Fine-grained tokens:
+   token con acceso solo a este repo y permiso **Contents: Read and write**.
 2. En Streamlit Cloud → la app → Settings → Secrets, pegar el contenido de
-   `.streamlit/secrets.example.toml` con el token y una contraseña.
+   `.streamlit/secrets.example.toml` con el token.
 
-Sin secrets (uso local) los cambios se escriben en el `data.csv` local.
+Sin `[github]` en los secrets: en uso local los cambios se escriben en `data.csv` y `pendiente.json` de esta
+máquina; en Cloud la app queda en **solo lectura** (con aviso), porque el disco se borra. Si GitHub falla
+(token vencido, repo mal configurado), muestra el `data.csv` del repo y bloquea guardar.
 
 ### Tests
 

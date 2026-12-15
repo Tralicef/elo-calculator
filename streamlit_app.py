@@ -40,7 +40,13 @@ from matriz_jugadores import (
     crear_matriz_ponderada_correcta,
     procesar_datos_partidos,
 )
-from repositorio_github import ConflictoError, guardar_archivo, leer_archivo
+from repositorio_github import (
+    ConflictoError,
+    explicar_error_github,
+    guardar_archivo,
+    leer_archivo,
+    modo_de_datos,
+)
 
 
 IMAGE_FILES = [
@@ -94,11 +100,42 @@ def _leer_github(token: str, repo: str, ruta: str, rama: str) -> tuple[str, str]
     return leer_archivo(token, repo, ruta, rama)
 
 
+def en_cloud() -> bool:
+    """True si la app corre en Streamlit Community Cloud (el código vive en /mount/src)."""
+    return Path(__file__).resolve().as_posix().startswith("/mount/src")
+
+
+def modo_datos() -> str:
+    """'github', 'local' o 'solo_lectura' (ver repositorio_github.modo_de_datos)."""
+    return modo_de_datos(config_github() is not None, en_cloud())
+
+
+def motivo_solo_lectura() -> str | None:
+    """Mensaje si hoy NO se puede guardar sin perder datos; None si se puede."""
+    if "github_error" in st.session_state:
+        return (
+            f"{st.session_state['github_error']} "
+            "Mientras tanto la app solo muestra datos: no se puede guardar."
+        )
+    if modo_datos() == "solo_lectura":
+        return (
+            "La app no tiene configurado el guardado en GitHub (falta `[github]` en los secrets), "
+            "y en Streamlit Cloud el disco se borra en cada reinicio. "
+            "Por eso no se puede guardar: se perdería el partido."
+        )
+    return None
+
+
 def leer_historial(data_path: Path) -> tuple[str, str | None]:
-    """Devuelve (contenido del CSV, sha en GitHub o None si es local)."""
+    """Devuelve (contenido del CSV, sha en GitHub o None si es local o hubo un error)."""
+    st.session_state.pop("github_error", None)
     cfg = config_github()
     if cfg:
-        return _leer_github(cfg["token"], cfg["repo"], cfg["ruta"], cfg["rama"])
+        try:
+            return _leer_github(cfg["token"], cfg["repo"], cfg["ruta"], cfg["rama"])
+        except requests.RequestException as exc:
+            # Se muestra el data.csv del repo (puede estar desactualizado) y se bloquea guardar.
+            st.session_state["github_error"] = explicar_error_github(exc)
     if data_path.exists():
         return data_path.read_bytes().decode("utf-8"), None
     st.info(f"No se encontró {data_path}. Cargá partidos en la pestaña 'Cargar partido'.")
@@ -859,6 +896,10 @@ def aplicar_cambio(
     aviso: str,
 ) -> None:
     """Valida la contraseña, guarda el CSV y recarga la app mostrando `aviso`."""
+    motivo = motivo_solo_lectura()
+    if motivo:
+        st.error(motivo)
+        return
     if not password_ok(clave):
         st.error("Contraseña incorrecta.")
         return
@@ -868,7 +909,7 @@ def aplicar_cambio(
         st.error(str(exc))
         return
     except requests.RequestException as exc:
-        st.error(f"No se pudo guardar en GitHub: {exc}")
+        st.error(f"No se pudo guardar: {explicar_error_github(exc)}")
         return
     st.session_state["aviso_guardado"] = aviso
     st.rerun()
@@ -931,6 +972,10 @@ def render_cargar_partido(
     df: pd.DataFrame, texto_csv: str, sha: str | None, data_path: Path
 ) -> None:
     st.subheader("Cargar partido")
+    motivo = motivo_solo_lectura()
+    if motivo:
+        st.warning(motivo)
+        return
     if config_github() is None:
         st.caption(
             "Modo local: los cambios se guardan en data.csv de esta máquina. "
@@ -1047,13 +1092,15 @@ def main() -> None:
     data_path = Path("data.csv")
     min_partidos = 5
 
-    try:
-        texto_csv, sha = leer_historial(data_path)
-    except requests.RequestException as exc:
-        st.error(f"No se pudo leer data.csv de GitHub: {exc}")
-        return
+    texto_csv, sha = leer_historial(data_path)
     df = pd.read_csv(io.StringIO(texto_csv))
     st.session_state["data_path"] = data_path
+
+    if "github_error" in st.session_state:
+        st.warning(
+            f"{st.session_state['github_error']} "
+            "Se muestra la última versión del repo, que puede estar desactualizada."
+        )
 
     aviso = st.session_state.pop("aviso_guardado", None)
     if aviso:

@@ -12,6 +12,35 @@ class ConflictoError(Exception):
     """El archivo cambió en GitHub desde que se leyó (otro lo modificó en paralelo)."""
 
 
+def modo_de_datos(hay_config_github: bool, en_cloud: bool) -> str:
+    """
+    Decide dónde se guardan los datos.
+
+    Returns:
+        str: "github" (commit en el repo), "local" (data.csv de esta máquina)
+        o "solo_lectura" (en Cloud sin config de GitHub: el disco es efímero,
+        así que no se permite guardar para no perder partidos sin avisar)
+    """
+    if hay_config_github:
+        return "github"
+    return "solo_lectura" if en_cloud else "local"
+
+
+def explicar_error_github(exc: Exception) -> str:
+    """Traduce un error de la API de GitHub a un mensaje claro para el grupo."""
+    estado = getattr(getattr(exc, "response", None), "status_code", None)
+    if estado in (401, 403):
+        return (
+            "GitHub rechazó el acceso: el token venció o no tiene permiso "
+            "(Contents: Read and write). Hay que generar uno nuevo y pegarlo en los secrets."
+        )
+    if estado == 404:
+        return "No se encontró el repo o el archivo en GitHub. Revisá repo, branch y path en los secrets."
+    if estado is not None:
+        return f"GitHub respondió con error {estado}. Probá de nuevo en un rato."
+    return "No se pudo conectar con GitHub. Probá de nuevo en un rato."
+
+
 def _headers(token: str) -> dict:
     return {
         "Authorization": f"Bearer {token}",

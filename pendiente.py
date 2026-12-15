@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime, timedelta
-from zoneinfo import ZoneInfo
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from carga_partidos import armar_partido, fechas_cargadas
 
 
-ZONA = ZoneInfo("America/Argentina/Buenos_Aires")
+try:
+    ZONA = ZoneInfo("America/Argentina/Buenos_Aires")
+except ZoneInfoNotFoundError:  # p. ej. Windows sin tzdata: Argentina no tiene horario de verano
+    ZONA = timezone(timedelta(hours=-3))
 
 
 def ahora_ar() -> datetime:

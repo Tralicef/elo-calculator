@@ -190,7 +190,9 @@ def leer_pendiente(data_path: Path, fresco: bool = False) -> tuple[dict | None, 
     """
     Devuelve (pendiente o None, sha en GitHub o None).
 
-    Con `fresco=True` no usa la caché de 15 s (hacerlo antes de escribir, para tener el sha vigente).
+    Con `fresco=True` no usa la caché de 15 s (hacerlo antes de escribir, para tener el sha vigente)
+    y deja pasar los errores de GitHub. Sin `fresco`, un error se anota en `pendiente_error`
+    y se devuelve "sin pendiente".
     """
     cfg = config_github()
     try:
@@ -200,7 +202,10 @@ def leer_pendiente(data_path: Path, fresco: bool = False) -> tuple[dict | None, 
         else:
             ruta = _ruta_pendiente_local(data_path)
             texto, sha = (ruta.read_text(encoding="utf-8") if ruta.exists() else ""), None
-    except requests.RequestException:
+    except requests.RequestException as exc:
+        if fresco:
+            raise
+        st.session_state["pendiente_error"] = explicar_error_github(exc)
         return None, None
     return parsear_pendiente(texto), sha
 
@@ -809,10 +814,22 @@ def _terminar(aviso: str) -> None:
 
 
 def cerrar_pendiente(ganador: str, pendiente: dict, data_path: Path) -> None:
-    """Pasa el pendiente a data.csv; si esa fecha ya estaba cargada, solo lo limpia."""
+    """
+    Pasa el pendiente a data.csv; si esa fecha ya estaba cargada, solo lo limpia.
+
+    Antes de escribir vuelve a leer todo sin caché: si el pendiente cambió mientras esta
+    persona miraba la pantalla, no se escribe nada (no se pisan los equipos nuevos).
+    """
     try:
+        actual, sha_pend = leer_pendiente(data_path, fresco=True)
         texto, sha = leer_historial_fresco(data_path)
-        if pendiente_cerrado(pendiente, texto):
+        ya_cargado = pendiente_cerrado(pendiente, texto)
+        if actual != pendiente:
+            if ya_cargado:  # otra persona ya lo cerró
+                _terminar(f"El partido del {pendiente['fecha']} ya estaba cargado.")
+            st.error("Los equipos cambiaron mientras mirabas. Recargá la página para ver los actuales.")
+            return
+        if ya_cargado:
             aviso = f"El partido del {pendiente['fecha']} ya estaba cargado."
         else:
             partido = partido_de_pendiente(pendiente, ganador)
@@ -834,7 +851,6 @@ def cerrar_pendiente(ganador: str, pendiente: dict, data_path: Path) -> None:
         return
 
     try:  # si esto falla no pasa nada: con esa fecha en data.csv el pendiente se ignora solo
-        _, sha_pend = leer_pendiente(data_path, fresco=True)
         guardar_pendiente(data_path, None, sha_pend, f"Cierra el pendiente del {pendiente['fecha']}")
     except (ConflictoError, requests.RequestException):
         pass
@@ -842,9 +858,12 @@ def cerrar_pendiente(ganador: str, pendiente: dict, data_path: Path) -> None:
 
 
 def descartar_pendiente(pendiente: dict, data_path: Path) -> None:
-    """Borra el pendiente (el partido no se jugó)."""
+    """Borra el pendiente (el partido no se jugó), salvo que haya cambiado mientras se miraba."""
     try:
-        _, sha_pend = leer_pendiente(data_path, fresco=True)
+        actual, sha_pend = leer_pendiente(data_path, fresco=True)
+        if actual != pendiente:
+            st.error("Los equipos cambiaron mientras mirabas. Recargá la página para ver los actuales.")
+            return
         guardar_pendiente(data_path, None, sha_pend, f"Descarta los equipos del {pendiente['fecha']}")
     except ConflictoError as exc:
         st.error(str(exc))
@@ -886,7 +905,11 @@ def _botones_resultado(pendiente: dict, data_path: Path) -> None:
 
 def render_pendiente(texto_csv: str, data_path: Path) -> None:
     """Banner de arriba de todo: equipos confirmados que esperan el resultado."""
+    st.session_state.pop("pendiente_error", None)
     pendiente, _ = leer_pendiente(data_path)
+    if "pendiente_error" in st.session_state:
+        st.warning(f"No se pudo leer el partido pendiente. {st.session_state['pendiente_error']}")
+        return
     if not pendiente or pendiente_cerrado(pendiente, texto_csv):
         return
     if st.session_state.get("pendiente_confirmado") == pendiente:
@@ -1130,7 +1153,7 @@ def render_graficos() -> None:
 
 def ultimo_lunes() -> date:
     """Fecha por defecto para cargar: el lunes más reciente (hoy si es lunes)."""
-    hoy = date.today()
+    hoy = hoy_ar()
     return hoy - timedelta(days=hoy.weekday())
 
 

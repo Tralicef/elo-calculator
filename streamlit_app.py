@@ -495,7 +495,7 @@ def render_resumen_ultimo_partido(df: pd.DataFrame) -> None:
     ultimo = df.iloc[-1]
     equipo1 = parse_team(ultimo["Equipo1"])
     equipo2 = parse_team(ultimo["Equipo2"])
-    with st.expander(linea_ultimo_partido(df)):
+    with st.expander("Ver equipos del último partido"):
         ratings_despues = actualizar_elo_desde_dataframe(df)
         col1, col2 = st.columns(2)
         for col, nombre, equipo in ((col1, "Equipo A", equipo1), (col2, "Equipo B", equipo2)):
@@ -895,9 +895,9 @@ def _botones_resultado(pendiente: dict, data_path: Path) -> None:
 
     ganador = elegido["ganador"]
     if ganador == "Empate":
-        st.warning("¿Seguro? Fue **empate**.")
+        st.info("¿Seguro? Fue **empate**.")
     else:
-        st.warning(f"¿Seguro? Ganó el **{ETIQUETAS_GANADOR[ganador]}**.")
+        st.info(f"¿Seguro? Ganó el **{ETIQUETAS_GANADOR[ganador]}**.")
     col1, col2 = st.columns(2)
     if col1.button("Sí, guardar", type="primary", key="confirmar-ganador", use_container_width=True):
         cerrar_pendiente(ganador, pendiente, data_path)
@@ -932,6 +932,7 @@ def render_pendiente(texto_csv: str, data_path: Path) -> bool:
         _lista_equipo("Equipo B", pendiente["equipo2"])
         if not ya_toca:
             st.code(texto_whatsapp_equipos(pendiente["equipo1"], pendiente["equipo2"]), language="text")
+            st.caption("Tocá el ícono de copiar, arriba a la derecha del recuadro.")
 
         motivo = motivo_solo_lectura()
         if motivo:
@@ -950,6 +951,7 @@ def _confirmar_equipos(eq1: list[str], eq2: list[str], texto_csv: str, data_path
     if confirmado and confirmado["equipo1"] == eq1 and confirmado["equipo2"] == eq2:
         st.success(f"Equipos guardados para el {confirmado['fecha']}. Copialos y mandalos al grupo.")
         st.code(texto_whatsapp_equipos(eq1, eq2), language="text")
+        st.caption("Tocá el ícono de copiar, arriba a la derecha del recuadro.")
         st.caption("Después del partido, la app va a preguntar quién ganó.")
         if st.button("Ya se jugó: cargar resultado", key="ya-se-jugo"):
             st.session_state.pop("pendiente_confirmado", None)
@@ -960,6 +962,7 @@ def _confirmar_equipos(eq1: list[str], eq2: list[str], texto_csv: str, data_path
     if motivo:
         st.warning(f"{motivo} Podés copiar los equipos igual.")
         st.code(texto_whatsapp_equipos(eq1, eq2), language="text")
+        st.caption("Tocá el ícono de copiar, arriba a la derecha del recuadro.")
         return
 
     fecha = st.date_input(
@@ -1007,7 +1010,8 @@ def render_equipos(df: pd.DataFrame, texto_csv: str, data_path: Path) -> None:
     if df.empty:
         st.info("No hay partidos cargados. Puedes agregar jugadores manualmente y probar igualmente.")
 
-    zona_seleccion = st.container()  # se llena después: depende de lo que se escriba en las opciones
+    zona_seleccion = st.container()  # se llenan después: dependen de lo que se escriba en las opciones
+    zona_boton = st.container()
     with st.expander("Opciones: jugador nuevo y restricciones"):
         nuevos_text = st.text_input("Agregar jugadores nuevos (separa con coma o punto y coma)")
         st.caption("Restricciones: una línea por grupo, nombres separados por coma o punto y coma.")
@@ -1016,8 +1020,8 @@ def render_equipos(df: pd.DataFrame, texto_csv: str, data_path: Path) -> None:
     jugadores_nuevos = [j.strip() for j in nuevos_text.replace(";", ",").split(",") if j.strip()]
 
     opciones = sorted(set(obtener_jugadores(df) + jugadores_nuevos))
-    if "jugadores_sel" not in st.session_state:
-        st.session_state["jugadores_sel"] = [
+    if "jugadores_sel" not in st.session_state:  # Streamlit lo borra si esta sección se oculta
+        st.session_state["jugadores_sel"] = st.session_state.get("_sel_guardada") or [
             j for j in obtener_jugadores_ultimo_partido(df) if j in opciones
         ] or opciones
     vistos = st.session_state.setdefault("jugadores_nuevos_vistos", set())
@@ -1036,8 +1040,11 @@ def render_equipos(df: pd.DataFrame, texto_csv: str, data_path: Path) -> None:
             st.session_state["jugadores_sel"] = []
         seleccion = st.multiselect("Jugadores disponibles", options=opciones, key="jugadores_sel")
         st.caption(f"{len(seleccion)} jugadores seleccionados")
+    st.session_state["_sel_guardada"] = list(seleccion)
+    with zona_boton:
+        generar = st.button("Generar equipos", type="primary", use_container_width=True)
 
-    if st.button("Generar equipos", type="primary"):
+    if generar:
         st.session_state.pop("pendiente_confirmado", None)
         st.session_state.pop("equipos_generados", None)
         if len(seleccion) < 4:
@@ -1060,7 +1067,7 @@ def render_equipos(df: pd.DataFrame, texto_csv: str, data_path: Path) -> None:
         return
     eq1, eq2 = generados["eq1"], generados["eq2"]
 
-    st.success(f"Calidad del partido: {generados['calidad']:.0%}")
+    st.success(f"Equipos parejos al {generados['calidad']:.0%}")
     _lista_equipo("Equipo A", eq1)
     _lista_equipo("Equipo B", eq2)
     if len(eq1) != len(eq2):

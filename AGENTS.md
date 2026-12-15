@@ -8,6 +8,7 @@
 
 ## Configuración, build y ejecución
 - Crear entorno virtual con `uv venv --python 3.11` y activar; instalar con `uv pip install -r requirements.txt` (3.11 evita compilar matplotlib).
+- Dependencias: `requirements.txt` es un lock generado; no se edita a mano. Editar `requirements.in` y regenerar con `uv pip compile requirements.in --python-version 3.11 -o requirements.txt` (producción en Streamlit Cloud corre Python 3.11). Correr `uv run pytest tests` antes de commitear ambos archivos.
 - Preparar config: `cp config.example.json config.json` y ajustar rutas (`historial_path`) y restricciones.
 - Ejecutar calculador: `uv run elo_calculator.py` (imprime ranking y sugiere equipos balanceados).
 - Generar matrices/heatmaps: `uv run matriz_jugadores.py` tras tener `data.csv` actualizado; produce `matriz_jugadores.jpg` y variantes.
